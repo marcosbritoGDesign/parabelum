@@ -389,6 +389,9 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
   .note { font-size: 0.68rem; }
 }
 
+@keyframes pgcblink { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 214, 98, 0); filter: none; } 50% { box-shadow: 0 0 16px 4px rgba(255, 214, 98, 0.9); filter: brightness(1.5); border-color: #ffd662; } }
+.btn.blink { animation: pgcblink 0.9s ease-in-out infinite; border-color: #ffd662; }
+
 </style>
   <style>
 /* =====================================================================
@@ -3135,7 +3138,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
   }
 
   /* ---------------------------------------------------------------- base comum */
-  const GRACE_MS = 3 * 60 * 1000;
+  const GRACE_MS = 2 * 60 * 1000;
   class Base {
     constructor() {
       this.subs = [];
@@ -3211,7 +3214,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         hostId: this.myId,
         min: MIN_P,
         max: MAX_P,
-        players: this.players.map((p) => ({ id: p.id, name: p.name, color: p.color, kind: p.kind, online: p.online })),
+        players: this.players.map((p) => ({ id: p.id, name: p.name, color: p.color, kind: p.kind, online: p.online, left: p.dropAt ? Math.max(0, p.dropAt - Date.now()) : null })),
       };
     }
     freeColor(pref) {
@@ -3323,6 +3326,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         old.conn = conn;
         old.online = true;
         clearTimeout(old.dropT);
+        old.dropAt = null;
         if (this.started) this.markAuto(old, false);
         conn.send({ t: 'welcome', you: old.id, token: old.token, code: this.code });
         this.pushLobby();
@@ -3346,7 +3350,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         this.pushLobby();
         return;
       }
-      if (voluntary) this.markAuto(p, true);
+      if (voluntary) (p.dropAt = null), this.markAuto(p, true);
       else this.graceDrop(p);
       this.pushLobby();
       this.broadcast();
@@ -3357,7 +3361,9 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       clearTimeout(p.dropT);
       const sp = this.state && this.state.players.find((x) => x.id === p.id);
       if (sp && sp.auto) return;
+      p.dropAt = Date.now() + GRACE_MS;
       p.dropT = setTimeout(() => {
+        p.dropAt = null;
         if (this.closed || p.online) return;
         this.markAuto(p, true);
         this.broadcast();
@@ -5068,6 +5074,31 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
   function watchNet(s) {
     s.subscribe((m) => m.t === 'net' && netBanner(m.ok));
   }
+  // aviso "jogador desconectado" com cronômetro de 2 min (todos veem)
+  let dropLobby = null;
+  let dropAt = 0;
+  setInterval(() => {
+    let el = document.getElementById('dropbar');
+    const L = session && session.lobby;
+    if (L && L !== dropLobby) {
+      dropLobby = L;
+      dropAt = Date.now();
+    }
+    const list = L && L.started ? L.players.filter((p) => p.kind === 'human' && p.left != null) : [];
+    if (!list.length) return el && el.remove();
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'dropbar';
+      el.style.cssText = 'position:fixed;top:30px;left:50%;transform:translateX(-50%);z-index:99998;background:#b8741a;color:#fff;text-align:center;padding:6px 14px;border-radius:0 0 10px 10px;font:600 0.85rem system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.5)';
+      document.body.appendChild(el);
+    }
+    el.innerHTML = list
+      .map((p) => {
+        const s = Math.max(0, Math.ceil((p.left - (Date.now() - dropAt)) / 1000));
+        return `Jogador desconectado: <b>${esc(p.name)}</b> — um bot assume em ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      })
+      .join('<br>');
+  }, 500);
 
   let session = null;
   let ui = null;
@@ -5108,7 +5139,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       <div class="sep">ou entre numa sala</div>
       <div class="field"><label for="code">Código da sala (5 dígitos)</label><input id="code" class="input code-input" type="text" inputmode="numeric" autocomplete="off" placeholder="00000" value="${esc(param.replace(/\D/g, '').slice(0, 5))}"></div>
       <button class="btn" id="join" style="width:100%">Entrar na sala</button>
-      ${saved ? `<button class="btn" id="rejoin" style="width:100%;margin-top:8px">Voltar para a sala ${esc(saved.code)}</button>` : ''}
+      ${saved ? `<button class="btn blink" id="rejoin" style="width:100%;margin-top:8px">Voltar para a sala ${esc(saved.code)}</button>` : ''}
       <div class="error-line" id="err">${esc(msg || '')}</div>
       <div class="version">${PGC.Net.available() ? '' : '<span class="vnet">Rede indisponível no momento — você ainda pode jogar contra bots. </span>'}<span class="vname">Parabellum: Galactic Conflict</span></div>
       </div>
