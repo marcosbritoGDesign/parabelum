@@ -3135,6 +3135,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
   }
 
   /* ---------------------------------------------------------------- base comum */
+  const GRACE_MS = 3 * 60 * 1000;
   class Base {
     constructor() {
       this.subs = [];
@@ -3195,7 +3196,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       this.started = !!sn.started;
       this.state = sn.state || null;
       this.players = sn.players.map((p) => ({ id: p.id, name: p.name, color: p.color, kind: p.kind, token: p.token, local: p.local, conn: null, online: p.kind === 'bot' || !!p.local }));
-      if (this.state) this.players.forEach((p) => p.kind === 'human' && !p.local && this.markAuto(p, true));
+      if (this.state) this.players.forEach((p) => p.kind === 'human' && !p.local && this.graceDrop(p));
       this.lobby = this.lobbyInfo();
     }
     changed() {
@@ -3321,6 +3322,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         }
         old.conn = conn;
         old.online = true;
+        clearTimeout(old.dropT);
         if (this.started) this.markAuto(old, false);
         conn.send({ t: 'welcome', you: old.id, token: old.token, code: this.code });
         this.pushLobby();
@@ -3344,10 +3346,23 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         this.pushLobby();
         return;
       }
-      this.markAuto(p, true);
+      if (voluntary) this.markAuto(p, true);
+      else this.graceDrop(p);
       this.pushLobby();
       this.broadcast();
       this.tick();
+    }
+    /** queda de conexão: o bot só assume depois de 3 minutos; se o jogador voltar, retoma o controle */
+    graceDrop(p) {
+      clearTimeout(p.dropT);
+      const sp = this.state && this.state.players.find((x) => x.id === p.id);
+      if (sp && sp.auto) return;
+      p.dropT = setTimeout(() => {
+        if (this.closed || p.online) return;
+        this.markAuto(p, true);
+        this.broadcast();
+        this.tick();
+      }, GRACE_MS);
     }
     markAuto(p, v) {
       const sp = this.state && this.state.players.find((x) => x.id === p.id);
@@ -3451,6 +3466,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     }
     leave() {
       this.closed = true;
+      this.players.forEach((p) => clearTimeout(p.dropT));
       clearTimeout(this.timer);
       this.players.forEach((p) => {
         if (p.conn) {
@@ -4653,8 +4669,8 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         </div>
         <div class="cheat-box" style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
           <h3 style="font-family:var(--head);font-size:0.8rem;letter-spacing:0.14em;color:var(--muted);margin:0 0 6px">CHEAT</h3>
-          <div class="row" style="gap:6px"><input id="cheatin" type="text" placeholder="bot1 · bot2 · bot3 · botoff · fim · raca · estacao" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1;min-width:0;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:#0a1030;color:var(--ink)"><button class="btn sm" data-a="cheatrun">Executar</button></div>
-          <div id="cheatmsg" class="note" style="margin-top:6px">${this.cheatMsg || 'bot1: um bot joga por você (1 jogada/s) · botoff: desliga · bot2: 1000 partidas · bot3: 10000 partidas · fim: os bots terminam esta partida · raca: escolhe qualquer raça (na escolha inicial) · estacao: baixa qualquer estação'}</div>
+          <div class="row" style="gap:6px"><input id="cheatin" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1;min-width:0;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:#0a1030;color:var(--ink)"><button class="btn sm" data-a="cheatrun">Executar</button></div>
+          <div id="cheatmsg" class="note" style="margin-top:6px">${this.cheatMsg || ''}</div>
           <div id="cheatbarbox" style="margin-top:6px;${this.cheatPct == null ? 'display:none' : ''}"><div style="height:12px;border-radius:99px;background:#0a1030;border:1px solid var(--line);overflow:hidden"><div id="cheatbar" style="height:100%;width:${this.cheatPct || 0}%;background:linear-gradient(90deg,var(--cyan),var(--gold));transition:width 0.15s"></div></div><div id="cheatpct" class="note" style="text-align:center">${this.cheatPct == null ? '' : this.cheatPct + '%'}</div></div>
           <div id="cheatout">${this.cheatRes ? PGC.Cheat.reportHTML(this.cheatRes) : ''}</div>
         </div>`;
@@ -5122,7 +5138,9 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     document.getElementById('solo').onclick = () => quickSolo(name());
     document.getElementById('join').onclick = () => joinRoom(name(), code.value, err);
     if (saved) document.getElementById('rejoin').onclick = () => resume(saved);
-    code.onkeydown = (e) => e.key === 'Enter' && document.getElementById('join').click();
+    code.onkeydown = (e) => {
+      if (e.key === 'Enter') document.getElementById('join').click();
+    };
   }
 
   /* ------------------------------------------------------------ criar / entrar */
