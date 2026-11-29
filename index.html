@@ -392,6 +392,8 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
 @keyframes pgcblink { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 214, 98, 0); filter: none; } 50% { box-shadow: 0 0 16px 4px rgba(255, 214, 98, 0.9); filter: brightness(1.5); border-color: #ffd662; } }
 .btn.blink { animation: pgcblink 0.9s ease-in-out infinite; border-color: #ffd662; }
 
+.seat-h .tag.host { color: var(--gold); border-color: var(--gold); }
+
 </style>
   <style>
 /* =====================================================================
@@ -3138,7 +3140,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
   }
 
   /* ---------------------------------------------------------------- base comum */
-  const GRACE_MS = 2 * 60 * 1000;
+  const GRACE_MS = 60 * 1000;
   class Base {
     constructor() {
       this.subs = [];
@@ -3180,6 +3182,22 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       this.stuck = 0;
       this.closed = false;
       this.myId = 'u' + rid();
+      // sem sinal de um jogador por 10 s = desconectado (detecta queda de rede/fechar aba mais rápido)
+      this.dog = setInterval(() => {
+        const now = Date.now();
+        this.players.slice().forEach((p) => {
+          if (p.kind === 'human' && !p.local && p.conn && now - (p.seen || now) > 10000) {
+            const c = p.conn;
+            c.onclose = null;
+            try {
+              c.close();
+            } catch (e) {
+              /* ignore */
+            }
+            this.onDrop(c);
+          }
+        });
+      }, 2000);
       this.players.push({ id: this.myId, name: clean(opts.name, 'Jogador'), color: COLORS[0], kind: 'human', conn: null, token: rid(), online: true, local: true });
     }
 
@@ -3193,17 +3211,28 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         state: this.state,
       };
     }
-    restore(sn) {
+    restore(sn, newMyId) {
       this.code = sn.code;
-      this.myId = sn.myId;
+      this.myId = newMyId || sn.myId;
       this.started = !!sn.started;
       this.state = sn.state || null;
-      this.players = sn.players.map((p) => ({ id: p.id, name: p.name, color: p.color, kind: p.kind, token: p.token, local: p.local, conn: null, online: p.kind === 'bot' || !!p.local }));
+      this.players = sn.players.map((p) => ({ id: p.id, name: p.name, color: p.color, kind: p.kind, token: p.token, local: p.id === this.myId, conn: null, online: p.kind === 'bot' || p.id === this.myId, seen: Date.now() }));
       if (this.state) this.players.forEach((p) => p.kind === 'human' && !p.local && this.graceDrop(p));
       this.lobby = this.lobbyInfo();
     }
     changed() {
       if (this.onSave && !this.closed) this.onSave();
+      this.sendSnaps();
+    }
+    /** envia o estado completo aos outros humanos: se o anfitrião cair, um deles assume a sala */
+    sendSnaps() {
+      if (this.snapT || this.closed || !this.players.some((p) => p.conn)) return;
+      this.snapT = setTimeout(() => {
+        this.snapT = null;
+        if (this.closed) return;
+        const sn = this.snapshot();
+        this.players.forEach((p) => p.conn && p.kind === 'human' && p.conn.send({ t: 'snap', snap: sn }));
+      }, 400);
     }
 
     /* ---------- lobby ---------- */
@@ -3310,6 +3339,9 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       if (m.t === 'hello') return this.onHello(conn, m);
       const p = this.playerOf(conn);
       if (!p) return;
+      p.seen = Date.now();
+      if (m.t === 'ping') return conn.send({ t: 'pong' });
+      if (m.t === 'away') return this.onDrop(conn);
       if (m.t === 'act') return this.act(p.id, m.a);
       if (m.t === 'setcolor') return this.setColor(m.c, p.id);
       if (m.t === 'setname') return this.setName(m.n, p.id);
@@ -3325,6 +3357,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         }
         old.conn = conn;
         old.online = true;
+        old.seen = Date.now();
         clearTimeout(old.dropT);
         old.dropAt = null;
         if (this.started) this.markAuto(old, false);
@@ -3335,7 +3368,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       }
       if (this.started) return conn.send({ t: 'reject', reason: 'A partida já começou.' });
       if (this.players.length >= MAX_P) return conn.send({ t: 'reject', reason: 'A sala está cheia (máximo 4 jogadores).' });
-      const p = { id: 'u' + rid(), name: clean(m.name, 'Jogador ' + (this.players.length + 1)), color: this.freeColor(), kind: 'human', conn, token: rid(), online: true };
+      const p = { id: 'u' + rid(), name: clean(m.name, 'Jogador ' + (this.players.length + 1)), color: this.freeColor(), kind: 'human', conn, token: rid(), online: true, seen: Date.now() };
       this.players.push(p);
       conn.send({ t: 'welcome', you: p.id, token: p.token, code: this.code });
       this.pushLobby();
@@ -3472,6 +3505,8 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     }
     leave() {
       this.closed = true;
+      clearInterval(this.dog);
+      clearTimeout(this.snapT);
       this.players.forEach((p) => clearTimeout(p.dropT));
       clearTimeout(this.timer);
       this.players.forEach((p) => {
@@ -3495,12 +3530,28 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       this.code = opts.code;
       this.token = opts.token || null;
       this.name = opts.name;
+      this.snap = null; // último estado completo recebido (para assumir a sala se o anfitrião cair)
+      this.lastRx = Date.now();
+      this.beat = setInterval(() => {
+        if (this.done || this.reconnecting) return;
+        this.t.send({ t: 'ping' });
+        if (Date.now() - this.lastRx > 10000) {
+          const tr = this.t;
+          try {
+            tr.close();
+          } catch (e) {
+            /* ignore */
+          }
+          tr.onclose && tr.onclose();
+        }
+      }, 3000);
       this.reconnectFn = opts.reconnect || null; // () => Promise<transport>
       this.maxAway = opts.maxAway || 5 * 3600 * 1000;
       this.attach(transport);
     }
     attach(transport) {
       this.t = transport;
+      this.lastRx = Date.now();
       transport.onmessage = (m) => this.onMessage(m);
       transport.onclose = () => {
         if (this.done || this.t !== transport) return;
@@ -3508,6 +3559,21 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         else this.emit({ t: 'closed', reason: 'Conexão com o anfitrião perdida.', lost: true });
       };
       transport.send({ t: 'hello', name: this.name, token: this.token });
+    }
+    /** quanto esperar até assumir a sala: 3 s para o 1º da fila, +20 s para cada posição seguinte */
+    promoteDelay() {
+      const L = this.lobby;
+      if (!this.snap || !L) return Infinity;
+      const hum = L.players.filter((p) => p.kind === 'human' && p.id !== L.hostId && (p.online || p.id === this.myId));
+      const r = hum.findIndex((p) => p.id === this.myId);
+      return r < 0 ? Infinity : 3000 + r * 20000;
+    }
+    away() {
+      try {
+        this.t.send({ t: 'away' });
+      } catch (e) {
+        /* ignore */
+      }
     }
     /** tenta voltar para a sala sozinho (até 5 h), com o mesmo token */
     async autoReconnect() {
@@ -3519,6 +3585,13 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       while (!this.done && Date.now() - t0 < this.maxAway) {
         await new Promise((r) => setTimeout(r, wait));
         if (this.done) break;
+        if (!this.promoted && Date.now() - t0 >= this.promoteDelay()) {
+          // o anfitrião não voltou: este jogador é o próximo na fila e assume a sala
+          this.promoted = true;
+          this.reconnecting = false;
+          this.emit({ t: 'promote' });
+          return;
+        }
         wait = Math.min(6000, wait + 1000);
         try {
           const tr = await this.reconnectFn();
@@ -3542,6 +3615,12 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     }
     onMessage(m) {
       if (!m || typeof m !== 'object') return;
+      this.lastRx = Date.now();
+      if (m.t === 'pong') return;
+      if (m.t === 'snap') {
+        this.snap = m.snap;
+        return;
+      }
       if (m.t === 'welcome') {
         this.myId = m.you;
         this.token = m.token;
@@ -3557,7 +3636,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         if (m.you) this.myId = m.you;
         this.emit(m);
       } else if (m.t === 'reject' || m.t === 'kicked' || m.t === 'closed' || m.t === 'err') {
-        if (m.t !== 'err') this.done = true;
+        if (m.t !== 'err') (this.done = true), clearInterval(this.beat);
         this.emit(m);
       }
     }
@@ -3572,6 +3651,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     }
     leave() {
       this.done = true;
+      clearInterval(this.beat);
       this.t.send({ t: 'leave' });
       setTimeout(() => this.t.close(), 100);
     }
@@ -3699,10 +3779,10 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     });
   }
 
-  async function host(fixed) {
+  async function host(fixed, maxTries) {
     if (!available()) throw new Error('A biblioteca de rede não carregou.');
     let lastErr = null;
-    const tries = fixed ? 25 : 12;
+    const tries = maxTries || (fixed ? 25 : 12);
     for (let i = 0; i < tries; i++) {
       const code = fixed ? String(fixed) : String(10000 + Math.floor(Math.random() * 90000));
       try {
@@ -3712,6 +3792,11 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         peer.on('connection', (conn) => {
           const t = wrap(conn);
           conn.on('open', () => (cb ? cb(t) : pending.push(t)));
+        });
+        let lostCb = null;
+        peer.on('error', (e) => {
+          // outro jogador assumiu este código enquanto estávamos fora
+          if (e && e.type === 'unavailable-id' && lostCb) lostCb();
         });
         // se o servidor de sinalização cair, tenta reconectar sem perder o código
         peer.on('disconnected', () => {
@@ -3724,6 +3809,9 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         return {
           code,
           peer,
+          onlost(f) {
+            lostCb = f;
+          },
           onconn(f) {
             cb = f;
             pending.splice(0).forEach(f);
@@ -4175,7 +4263,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       const off = p.auto && !p.isBot;
       return `<section class="seat seat${i} ${who === p.id ? 'turn' : ''} ${p.id === this.me ? 'me' : ''} ${off ? 'off' : ''}" data-seat="${p.id}" style="--sc:${hex(p.color)}">
         <div class="seat-h"><b style="color:${hex(p.color)}">${esc(p.name)}</b>
-          ${p.id === this.me ? '<span class="tag">você</span>' : ''}${p.isBot ? '<span class="tag">bot</span>' : ''}${off ? '<span class="tag off">automático</span>' : ''}
+          ${this.S.lobby && this.S.lobby.code && this.S.lobby.hostId === p.id ? '<span class="tag host" title="Anfitrião da sala (segura a partida para todos)">♛ anfitrião</span>' : ''}${p.id === this.me ? '<span class="tag">você</span>' : ''}${p.isBot ? '<span class="tag">bot</span>' : ''}${off ? '<span class="tag off">automático</span>' : ''}
           ${who === p.id ? '<span class="tag turn">VEZ</span>' : ''}
           <span class="seat-pts" title="Pontos até agora${p.id === this.me ? '' : ' (planetas na mão são ocultos)'}"><img src="${A('assets/ui/louro.png')}" alt="">${s.phase === 'draft' ? 0 : this.pubPts(SC.compute(s, p.id, { publicOnly: p.id !== this.me }))}</span>
           ${s.round && s.players[s.startIdx].id === p.id ? `<img class="stp" src="${A('assets/ships/start.webp')}" title="Start Player" alt="">` : ''}</div>
@@ -5072,7 +5160,10 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     }
   }
   function watchNet(s) {
-    s.subscribe((m) => m.t === 'net' && netBanner(m.ok));
+    s.subscribe((m) => {
+      if (m.t === 'net') netBanner(m.ok);
+      else if (m.t === 'promote') takeOver(s);
+    });
   }
   // aviso "jogador desconectado" com cronômetro de 2 min (todos veem)
   let dropLobby = null;
@@ -5186,8 +5277,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       try {
         const net = await PGC.Net.host();
         host.code = net.code;
-        host.net = net;
-        net.onconn((t) => host.onConnection(t));
+        wireNet(host, net);
       } catch (e) {
         offline = true;
       }
@@ -5380,7 +5470,10 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
   // F5 / fechar aba: NÃO encerra a sala; guarda tudo para voltar
   const flush = () => session && session.role === 'host' && saveHost(true);
   G.addEventListener('beforeunload', flush);
-  G.addEventListener('pagehide', flush);
+  G.addEventListener('pagehide', () => {
+    flush();
+    if (session && session.role === 'guest' && session.away) session.away();
+  });
   document.addEventListener('visibilitychange', () => document.hidden && flush());
 
   /* ------------------------------------------------------------ RETOMAR (F5 / queda) */
@@ -5394,6 +5487,95 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       menu();
     };
   }
+  function wireNet(host, net) {
+    host.net = net;
+    net.onconn((t) => host.onConnection(t));
+    net.onlost(() => demote(host)); // outro jogador assumiu a sala: viro convidado
+  }
+
+  /** conecta como convidado numa sala (com o token, se já tinha vaga) */
+  function guestConnect(job, saved, t) {
+    const c = new Client(t, { name: saved.name, code: saved.code, token: saved.token, reconnect: () => PGC.Net.join(saved.code) });
+    session = c;
+    watchNet(c);
+    let done = false;
+    const off = c.subscribe((m) => {
+      if (done) return;
+      if (m.t === 'welcome') {
+        done = true;
+        off();
+        sess.set({ role: 'guest', code: saved.code, name: saved.name, token: m.token });
+        lobby();
+      } else if (m.t === 'reject' || m.t === 'closed') {
+        done = true;
+        off();
+        reset();
+        menu(m.reason || 'Não foi possível voltar para a sala.');
+      }
+    });
+  }
+
+  /** o anfitrião caiu e eu sou o próximo da fila: assumo a sala com o mesmo código */
+  async function takeOver(c) {
+    if (session !== c || !c.snap) return;
+    const saved = { role: 'guest', code: c.code, name: c.name, token: c.token };
+    c.done = true;
+    clearInterval(c.beat);
+    try {
+      c.t.close();
+    } catch (e) {
+      /* ignore */
+    }
+    const host = new Host({ name: c.name });
+    host.restore(c.snap, c.myId);
+    hookHost(host);
+    let net;
+    try {
+      net = await PGC.Net.host(c.code, 4);
+    } catch (e) {
+      // outro jogador já assumiu: entro nela como convidado
+      if (session === c) (session = null), resume(saved);
+      return;
+    }
+    if (session !== c) return net.close();
+    if (ui) ui.destroy();
+    ui = null;
+    if (unsub) unsub();
+    unsub = null;
+    wireNet(host, net);
+    session = host;
+    netBanner(true);
+    saveHost(true);
+    if (host.started && host.state) {
+      host.broadcast();
+      enterGame();
+      host.tick();
+    } else lobby();
+    setTimeout(() => toast('Você agora é o anfitrião da sala.', 'ok', 5000), 300);
+  }
+
+  /** outro jogador assumiu a sala enquanto eu (anfitrião) estava sem rede */
+  function demote(h) {
+    if (session !== h || h.closed) return;
+    const me = h.players.find((p) => p.id === h.myId);
+    const saved = { role: 'guest', code: h.code, name: me.name, token: me.token };
+    h.closed = true;
+    clearInterval(h.dog);
+    clearTimeout(h.timer);
+    h.players.forEach((p) => clearTimeout(p.dropT));
+    try {
+      h.net.close();
+    } catch (e) {
+      /* ignore */
+    }
+    if (ui) ui.destroy();
+    ui = null;
+    if (unsub) unsub();
+    unsub = null;
+    session = null;
+    resume(saved);
+  }
+
   async function resume(saved) {
     const job = (resuming = { cancel: false });
     const say = (t) => {
@@ -5402,6 +5584,17 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     };
     resumeScreen(saved.role === 'host' ? 'Reabrindo sua sala ' + saved.code + '…' : 'Reconectando à sala ' + saved.code + '…');
     if (saved.role === 'host') {
+      const meSn = saved.snap.players.find((p) => p.id === saved.snap.myId);
+      if (saved.code && meSn) {
+        // enquanto eu estava fora outro jogador pode ter assumido a sala: tento entrar nela primeiro
+        try {
+          const t = await PGC.Net.join(saved.code, 6000);
+          if (job.cancel) return t.close();
+          return guestConnect(job, { code: saved.code, name: saved.name, token: meSn.token }, t);
+        } catch (e) {
+          if (job.cancel) return;
+        }
+      }
       const host = new Host({ name: saved.name });
       host.restore(saved.snap);
       hookHost(host);
@@ -5409,8 +5602,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         if (saved.code) {
           const net = await PGC.Net.host(saved.code);
           if (job.cancel) return net.close();
-          host.net = net;
-          net.onconn((t) => host.onConnection(t));
+          wireNet(host, net);
         }
       } catch (e) {
         if (job.cancel) return;
@@ -5431,25 +5623,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       try {
         const t = await PGC.Net.join(saved.code);
         if (job.cancel) return t.close();
-        const c = new Client(t, { name: saved.name, code: saved.code, token: saved.token, reconnect: () => PGC.Net.join(saved.code) });
-        session = c;
-        watchNet(c);
-        let done = false;
-        const off = c.subscribe((m) => {
-          if (done) return;
-          if (m.t === 'welcome') {
-            done = true;
-            off();
-            sess.set({ role: 'guest', code: saved.code, name: saved.name, token: m.token });
-            lobby();
-          } else if (m.t === 'reject' || m.t === 'closed') {
-            done = true;
-            off();
-            reset();
-            menu(m.reason || 'Não foi possível voltar para a sala.');
-          }
-        });
-        return;
+        return guestConnect(job, saved, t);
       } catch (e) {
         if (job.cancel) return;
         n++;
