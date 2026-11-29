@@ -3179,6 +3179,29 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       this.players.push({ id: this.myId, name: clean(opts.name, 'Jogador'), color: COLORS[0], kind: 'human', conn: null, token: rid(), online: true, local: true });
     }
 
+    /* ---------- persistência (F5 / queda) ---------- */
+    snapshot() {
+      return {
+        code: this.code,
+        myId: this.myId,
+        started: this.started,
+        players: this.players.map((p) => ({ id: p.id, name: p.name, color: p.color, kind: p.kind, token: p.token, local: !!p.local })),
+        state: this.state,
+      };
+    }
+    restore(sn) {
+      this.code = sn.code;
+      this.myId = sn.myId;
+      this.started = !!sn.started;
+      this.state = sn.state || null;
+      this.players = sn.players.map((p) => ({ id: p.id, name: p.name, color: p.color, kind: p.kind, token: p.token, local: p.local, conn: null, online: p.kind === 'bot' || !!p.local }));
+      if (this.state) this.players.forEach((p) => p.kind === 'human' && !p.local && this.markAuto(p, true));
+      this.lobby = this.lobbyInfo();
+    }
+    changed() {
+      if (this.onSave && !this.closed) this.onSave();
+    }
+
     /* ---------- lobby ---------- */
     lobbyInfo() {
       return {
@@ -3238,6 +3261,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       this.lobby = info;
       this.emit({ t: 'lobby', lobby: info });
       this.players.forEach((p) => p.conn && p.conn.send({ t: 'lobby', lobby: info, you: p.id }));
+      this.changed();
     }
     canStart() {
       return !this.started && this.players.length >= MIN_P && this.players.length <= MAX_P;
@@ -3364,6 +3388,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
           this.emit({ t: 'state', view, lobby });
         } else if (p.conn) p.conn.send({ t: 'state', view, lobby, you: p.id });
       });
+      this.changed();
     }
     /** bots (e humanos desconectados) jogam sozinhos */
     tick() {
@@ -3448,17 +3473,57 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       this.code = opts.code;
       this.token = opts.token || null;
       this.name = opts.name;
+      this.reconnectFn = opts.reconnect || null; // () => Promise<transport>
+      this.maxAway = opts.maxAway || 5 * 3600 * 1000;
+      this.attach(transport);
+    }
+    attach(transport) {
+      this.t = transport;
       transport.onmessage = (m) => this.onMessage(m);
       transport.onclose = () => {
-        if (!this.done) this.emit({ t: 'closed', reason: 'Conexão com o anfitrião perdida.', lost: true });
+        if (this.done || this.t !== transport) return;
+        if (this.reconnectFn) this.autoReconnect();
+        else this.emit({ t: 'closed', reason: 'Conexão com o anfitrião perdida.', lost: true });
       };
-      transport.send({ t: 'hello', name: opts.name, token: this.token });
+      transport.send({ t: 'hello', name: this.name, token: this.token });
+    }
+    /** tenta voltar para a sala sozinho (até 5 h), com o mesmo token */
+    async autoReconnect() {
+      if (this.reconnecting) return;
+      this.reconnecting = true;
+      const t0 = Date.now();
+      this.emit({ t: 'net', ok: false });
+      let wait = 1500;
+      while (!this.done && Date.now() - t0 < this.maxAway) {
+        await new Promise((r) => setTimeout(r, wait));
+        if (this.done) break;
+        wait = Math.min(6000, wait + 1000);
+        try {
+          const tr = await this.reconnectFn();
+          if (this.done) {
+            try {
+              tr.close();
+            } catch (e) {
+              /* ignore */
+            }
+            break;
+          }
+          this.reconnecting = false;
+          this.attach(tr);
+          return;
+        } catch (e) {
+          /* tenta de novo */
+        }
+      }
+      this.reconnecting = false;
+      if (!this.done) this.emit({ t: 'closed', reason: 'Conexão com o anfitrião perdida.' });
     }
     onMessage(m) {
       if (!m || typeof m !== 'object') return;
       if (m.t === 'welcome') {
         this.myId = m.you;
         this.token = m.token;
+        this.emit({ t: 'net', ok: true });
         this.emit({ t: 'welcome', you: m.you, token: m.token, code: this.code });
       } else if (m.t === 'lobby') {
         this.lobby = m.lobby;
@@ -3612,11 +3677,12 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     });
   }
 
-  async function host() {
+  async function host(fixed) {
     if (!available()) throw new Error('A biblioteca de rede não carregou.');
     let lastErr = null;
-    for (let i = 0; i < 12; i++) {
-      const code = String(10000 + Math.floor(Math.random() * 90000));
+    const tries = fixed ? 25 : 12;
+    for (let i = 0; i < tries; i++) {
+      const code = fixed ? String(fixed) : String(10000 + Math.floor(Math.random() * 90000));
       try {
         const peer = await openPeer(PREFIX + code);
         let cb = null;
@@ -3650,7 +3716,11 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         };
       } catch (e) {
         lastErr = e;
-        if (e && e.type === 'unavailable-id') continue; // código já em uso
+        if (e && e.type === 'unavailable-id') {
+          // código já em uso; com código fixo (retomada após F5) espera o servidor liberar o antigo
+          if (fixed) await new Promise((r) => setTimeout(r, 3000));
+          continue;
+        }
         break;
       }
     }
@@ -4928,22 +4998,60 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       }
     },
   };
+  const TTL = 5 * 3600 * 1000; // a vaga é guardada por 5 horas
   const sess = {
     get() {
       try {
-        return JSON.parse(sessionStorage.getItem('pgc_sess') || 'null');
+        const v = JSON.parse(localStorage.getItem('pgc_sess') || 'null');
+        if (!v || !v.ts || Date.now() - v.ts > TTL) {
+          localStorage.removeItem('pgc_sess');
+          return null;
+        }
+        return v;
       } catch (e) {
         return null;
       }
     },
     set(v) {
       try {
-        v ? sessionStorage.setItem('pgc_sess', JSON.stringify(v)) : sessionStorage.removeItem('pgc_sess');
+        v ? localStorage.setItem('pgc_sess', JSON.stringify(Object.assign({}, v, { ts: Date.now() }))) : localStorage.removeItem('pgc_sess');
       } catch (e) {
         /* ignore */
       }
     },
   };
+  let saveT = null;
+  function saveHost(now) {
+    const h = session;
+    if (!h || h.role !== 'host') return;
+    const go = () => {
+      saveT = null;
+      if (session === h && !h.closed) sess.set({ role: 'host', code: h.code, name: (h.players[0] || {}).name, snap: h.snapshot() });
+    };
+    if (now) {
+      clearTimeout(saveT);
+      return go();
+    }
+    if (!saveT) saveT = setTimeout(go, 500);
+  }
+  function hookHost(h) {
+    h.onSave = () => saveHost(false);
+  }
+  // aviso de conexão perdida / voltando
+  function netBanner(ok) {
+    let el = document.getElementById('netbar');
+    if (ok) return el && el.remove();
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'netbar';
+      el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;background:#a33;color:#fff;text-align:center;padding:6px 10px;font:600 0.85rem system-ui,sans-serif';
+      el.textContent = 'Conexão perdida — reconectando à partida…';
+      document.body.appendChild(el);
+    }
+  }
+  function watchNet(s) {
+    s.subscribe((m) => m.t === 'net' && netBanner(m.ok));
+  }
 
   let session = null;
   let ui = null;
@@ -4962,7 +5070,10 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       }
     }
     session = null;
+    clearTimeout(saveT);
+    saveT = null;
     sess.set(null);
+    netBanner(true);
   }
 
   /* ------------------------------------------------------------ MENU */
@@ -4979,9 +5090,9 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         <button class="btn" id="solo">Jogar agora contra bots</button>
       </div>
       <div class="sep">ou entre numa sala</div>
-      <div class="field"><label for="code">Código da sala (5 dígitos)</label><input id="code" class="input code-input" inputmode="numeric" maxlength="5" placeholder="00000" value="${esc(param.replace(/\D/g, '').slice(0, 5))}"></div>
+      <div class="field"><label for="code">Código da sala (5 dígitos)</label><input id="code" class="input code-input" type="text" inputmode="numeric" autocomplete="off" placeholder="00000" value="${esc(param.replace(/\D/g, '').slice(0, 5))}"></div>
       <button class="btn" id="join" style="width:100%">Entrar na sala</button>
-      ${saved ? `<button class="btn ghost" id="rejoin" style="width:100%;margin-top:8px">Reconectar à sala ${esc(saved.code)}</button>` : ''}
+      ${saved ? `<button class="btn" id="rejoin" style="width:100%;margin-top:8px">Voltar para a sala ${esc(saved.code)}</button>` : ''}
       <div class="error-line" id="err">${esc(msg || '')}</div>
       <div class="version">${PGC.Net.available() ? '' : '<span class="vnet">Rede indisponível no momento — você ainda pode jogar contra bots. </span>'}<span class="vname">Parabellum: Galactic Conflict</span></div>
       </div>
@@ -4993,11 +5104,24 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     };
     const err = (m) => (document.getElementById('err').textContent = m);
     const code = document.getElementById('code');
-    code.oninput = () => (code.value = code.value.replace(/\D/g, '').slice(0, 5));
+    // aceita digitar, colar o código ou colar o link de convite inteiro (?sala=12345)
+    const clean = (v) => {
+      v = String(v || '');
+      const q = v.match(/sala=(\d{5})/);
+      return (q ? q[1] : v.replace(/\D/g, '')).slice(0, 5);
+    };
+    code.oninput = () => (code.value = clean(code.value));
+    code.onpaste = (e) => {
+      const txt = (e.clipboardData || G.clipboardData || { getData: () => '' }).getData('text');
+      if (txt) {
+        e.preventDefault();
+        code.value = clean(txt);
+      }
+    };
     document.getElementById('create').onclick = () => createRoom(name(), err);
     document.getElementById('solo').onclick = () => quickSolo(name());
     document.getElementById('join').onclick = () => joinRoom(name(), code.value, err);
-    if (saved) document.getElementById('rejoin').onclick = () => joinRoom(saved.name, saved.code, err, saved.token);
+    if (saved) document.getElementById('rejoin').onclick = () => resume(saved);
     code.onkeydown = (e) => e.key === 'Enter' && document.getElementById('join').click();
   }
 
@@ -5007,6 +5131,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     btn.disabled = true;
     btn.textContent = 'Criando sala…';
     const host = new Host({ name });
+    hookHost(host);
     let offline = false;
     if (PGC.Net.available()) {
       try {
@@ -5019,11 +5144,13 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       }
     } else offline = true;
     session = host;
+    saveHost(true);
     lobby(offline ? 'Sem conexão com o servidor de salas: só é possível jogar com bots nesta sala.' : '');
   }
 
   function quickSolo(name) {
     const host = new Host({ name });
+    hookHost(host);
     host.fillBots(3);
     session = host;
     enterGame();
@@ -5040,15 +5167,16 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     }
     try {
       const t = await PGC.Net.join(code);
-      const c = new Client(t, { name, code, token });
+      const c = new Client(t, { name, code, token, reconnect: () => PGC.Net.join(code) });
       session = c;
+      watchNet(c);
       let done = false;
       const off = c.subscribe((m) => {
         if (done) return;
         if (m.t === 'welcome') {
           done = true;
           off();
-          sess.set({ code, name, token: m.token });
+          sess.set({ role: 'guest', code, name, token: m.token });
           lobby();
         } else if (m.t === 'reject' || m.t === 'closed') {
           done = true;
@@ -5200,11 +5328,91 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     });
   }
 
-  G.addEventListener('beforeunload', () => {
-    if (session && session.role === 'host') session.leave();
-  });
+  // F5 / fechar aba: NÃO encerra a sala; guarda tudo para voltar
+  const flush = () => session && session.role === 'host' && saveHost(true);
+  G.addEventListener('beforeunload', flush);
+  G.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => document.hidden && flush());
+
+  /* ------------------------------------------------------------ RETOMAR (F5 / queda) */
+  let resuming = null;
+  function resumeScreen(text) {
+    root.innerHTML = `<div class="screen menu"><div class="card-box" style="text-align:center;max-width:380px"><h2>Voltando para a partida…</h2><p class="note" id="rtxt">${esc(text)}</p><button class="btn ghost" id="rcancel" style="margin-top:12px">Cancelar e ir ao menu</button></div></div>`;
+    document.getElementById('rcancel').onclick = () => {
+      if (resuming) resuming.cancel = true;
+      sess.set(null);
+      reset();
+      menu();
+    };
+  }
+  async function resume(saved) {
+    const job = (resuming = { cancel: false });
+    const say = (t) => {
+      const e = document.getElementById('rtxt');
+      if (e) e.textContent = t;
+    };
+    resumeScreen(saved.role === 'host' ? 'Reabrindo sua sala ' + saved.code + '…' : 'Reconectando à sala ' + saved.code + '…');
+    if (saved.role === 'host') {
+      const host = new Host({ name: saved.name });
+      host.restore(saved.snap);
+      hookHost(host);
+      try {
+        if (saved.code) {
+          const net = await PGC.Net.host(saved.code);
+          if (job.cancel) return net.close();
+          host.net = net;
+          net.onconn((t) => host.onConnection(t));
+        }
+      } catch (e) {
+        if (job.cancel) return;
+        return menu('Não consegui reabrir a sala (' + ((e && e.message) || 'sem conexão') + '). Tente "Voltar para a sala" de novo em instantes.');
+      }
+      session = host;
+      saveHost(true);
+      if (host.started && host.state) {
+        host.broadcast();
+        enterGame();
+        host.tick();
+      } else lobby();
+      return;
+    }
+    const t0 = Date.now();
+    let n = 0;
+    while (!job.cancel && Date.now() - t0 < TTL) {
+      try {
+        const t = await PGC.Net.join(saved.code);
+        if (job.cancel) return t.close();
+        const c = new Client(t, { name: saved.name, code: saved.code, token: saved.token, reconnect: () => PGC.Net.join(saved.code) });
+        session = c;
+        watchNet(c);
+        let done = false;
+        const off = c.subscribe((m) => {
+          if (done) return;
+          if (m.t === 'welcome') {
+            done = true;
+            off();
+            sess.set({ role: 'guest', code: saved.code, name: saved.name, token: m.token });
+            lobby();
+          } else if (m.t === 'reject' || m.t === 'closed') {
+            done = true;
+            off();
+            reset();
+            menu(m.reason || 'Não foi possível voltar para a sala.');
+          }
+        });
+        return;
+      } catch (e) {
+        if (job.cancel) return;
+        n++;
+        say('Sala ' + saved.code + ' ainda não respondeu (tentativa ' + n + '). Continuo tentando…');
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    }
+  }
   PGC.App = { menu, get session() { return session; } };
-  menu();
+  const saved0 = sess.get();
+  if (saved0 && (saved0.role === 'host' ? true : PGC.Net.available()) && !new URLSearchParams(location.search).get('sala')) resume(saved0);
+  else menu();
 })(window);
 
 /* ---- tela cheia + orientação (celular) ---- */
@@ -5267,7 +5475,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       document.addEventListener(
         'pointerup',
         (e) => {
-          if (!userOff && !isFs() && e.target !== btn) enter();
+          if (!userOff && !isFs() && e.target !== btn && !(e.target.closest && e.target.closest('input,textarea,select'))) enter();
         },
         true
       );
