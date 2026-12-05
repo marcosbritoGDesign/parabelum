@@ -1752,17 +1752,24 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
   }
 
   /** o jogador tem alguma jogada legal? */
-  function canAct(s, pid) {
+  /** existe algum planeta (livre ou de outro jogador) que dê para vencer com todas as naves disponíveis? */
+  function canWinAny(s, pid) {
     const av = availShips(s, pid);
     if (!av.length) return false;
     const ids = av.map((x) => x.id);
-    // só há jogada se algum planeta puder ser vencido (ataque estritamente maior que a defesa); senão passa a vez
     return planetIds(s).some((pl) => {
       const ps = s.planets[pl];
       if (ps.owner === pid) return false;
       const pv = preview(s, pid, pl, ids, 'attack');
       return pv.atk > pv.def;
     });
+  }
+  function canAct(s, pid) {
+    const av = availShips(s, pid);
+    if (!av.length) return false;
+    if (canWinAny(s, pid)) return true;
+    // sem força para vencer em lugar nenhum: só resta reforçar um planeta próprio (sem planeta, passa a vez)
+    return planetIds(s).some((pl) => s.planets[pl].owner === pid);
   }
 
   function loop(s) {
@@ -2442,6 +2449,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         const sh = s.ships[id];
         if (!sh || sh.owner !== pid || sh.status !== 'avail' || sh.type === 'troop') return fail('Nave indisponível.');
       }
+      if (s.planets[planetId].owner === pid && canWinAny(s, pid)) return fail('Só é possível reforçar um planeta seu quando não há nenhum planeta que dê para vencer.');
       const pv = preview(s, pid, planetId, ids, 'attack');
       if (pv.kind === 'livre' && pv.result !== 'conquista') return fail(`Ataque ${pv.atk} não supera a defesa alienígena ${pv.alien}.`);
       if (pv.kind === 'inimigo' && pv.atk <= pv.def) return fail(`Ataque ${pv.atk} não supera a defesa ${pv.def}: só é permitido atacar com força para vencer.`);
@@ -2517,6 +2525,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
   const isLastRound = (s) => s.planetDeck.length === 0; // sem baralho: a próxima mesa viria vazia
 
   PGC.Engine = {
+    canWinAny,
     isLastRound,
     quoteMulti,
     newGame, apply, whoActs, view, preview, quote, canBuyStation, forceOf, defForce, alienDef, fleeOptions,
@@ -2759,7 +2768,8 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
   function validPlace(s, p, a) {
     if (!a || a.t !== 'place') return true;
     const pv = E.preview(s, p.id, a.planet, a.ships);
-    return pv.kind === 'proprio' || (pv.kind === 'livre' ? pv.result === 'conquista' : pv.atk > pv.def);
+    if (pv.kind === 'proprio') return !E.canWinAny(s, p.id);
+    return pv.kind === 'livre' ? pv.result === 'conquista' : pv.atk > pv.def;
   }
   function dispute(s, p) {
     const a = disputeRaw(s, p);
@@ -2863,7 +2873,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     // nada atraente: reforçar um planeta próprio com tudo que sobrou
     let all = E.availShips(s, p.id).map((x) => x.id);
     const own = E.planetIds(s).filter((pl) => s.planets[pl].owner === p.id);
-    if (own.length) {
+    if (own.length && !E.canWinAny(s, p.id)) {
       own.sort((a, b) => planetValue(s, p, b) - planetValue(s, p, a));
       if (p.race === 'talgrin' && all.length > 1) all = all.slice(0, Math.min(2, all.length - 1)); // guarda naves na base
       return { t: 'place', planet: own[0], ships: all };
@@ -4960,7 +4970,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
           <li>Dispute em turnos, cada jogador joga e passa a vez em sentido horário.</li>
           <li>Na sua vez, mande quantas naves quiser para um único planeta. Se você possuir naves você deve enviar pelo menos uma delas.</li>
           <li><b>Planeta livre:</b> o ataque total precisa ser maior que a defesa alienígena (valor de ícone verde impresso em alguns planetas).</li>
-          <li><b>Planetas de outros jogadores:</b> o ataque do invasor deve ser maior que a defesa das naves do defensor (empatar ou perder de propósito não é permitido). Se o jogador não puder vencer em planeta nenhum, ele deve reforçar um de seus planetas; se não possui, passa a vez. Quem perder um combate escolhe 1 nave para ser destruída. Se o defensor perder, suas naves devem sair do planeta e atacar outro planeta que consigam vencer imediatamente (ou voltam à base caso não consigam).</li>
+          <li><b>Planetas de outros jogadores:</b> o ataque do invasor deve ser maior que a defesa das naves do defensor (empatar ou perder de propósito não é permitido). Reforçar um planeta próprio só é permitido quando o jogador não tem naves suficientes para vencer em nenhum outro planeta (se nem assim houver onde alocar, passa a vez). Os Talgrin ainda podem reforçar com 1 nave quando são atacados. Quem perder um combate escolhe 1 nave para ser destruída. Se o defensor perder, suas naves devem sair do planeta e atacar outro planeta que consigam vencer imediatamente (ou voltam à base caso não consigam).</li>
           <li>Cada tipo de nave tem um ataque e uma defesa impressa nela: Caçador (nave pequena) = ataque 1 / defesa 1 · Bombardeiro (nave grande) = ataque 2 / defesa 1. Naves destruídas só voltam para o seu estoque na próxima rodada (ou com Reparos).</li>
           <li><b>Planeta Rebelde (Cronos):</b> quem terminar a disputa dominando-o ganha 2 Caçadores Rebeldes para a rodada seguinte, e quem o dominar no fim do jogo ganha +2 pontos.</li>
           <li>Ao fim de cada rodada, os planetas que ninguém conquistou são descartados e a mesa é reposta (5 planetas com 3 jogadores, 6 com 4 — mais o Planeta Rebelde). As 8 cartas marcadas com o número 4 só são usadas em partidas de 4 jogadores.</li>
