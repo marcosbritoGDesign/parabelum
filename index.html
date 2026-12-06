@@ -1003,7 +1003,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     MERCADO: 8,
     POR_PILHA: 2, // cartas de cada pilha no mercado
     MAX_COMPRAS_RODADA: 2,
-    MAX_ZANGOES: 9,
+    MAX_ZANGOES: 10,
     MAX_BOMBARDEIROS: 4,
     ZANGOES_REBELDES: 2,
     PONTOS_HABITAVEL: 4,
@@ -2262,7 +2262,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
       if (sh) {
         sh.status = 'avail';
         log(s, p.id, `Fábrica: +1 caçador para ${nm(s, p.id)}.`);
-      } else log(s, p.id, 'Fábrica: limite de 9 caçadores atingido (sem efeito).');
+      } else log(s, p.id, 'Fábrica: limite de 10 caçadores atingido (sem efeito).');
     }
     if (st.tipo === 'oficina') workshopSwap(s, p);
   }
@@ -4162,7 +4162,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
 
   const EFEITO = {
     povoamento: () => 'Concede pontos na pontuação final.',
-    fabrica: () => 'Ao construir: ganha imediatamente +1 caçador (limite de 9).',
+    fabrica: () => 'Ao construir: ganha imediatamente +1 caçador (limite de 10).',
     oficina: () => 'Ao construir: troca 1 caçador disponível por 1 bombardeiro (limite de 4).',
     extracao: (st) => `Vire 1 vez por rodada (na fase de compra) para ganhar +1 ${REC[st.produz]}. Só uma de cada recurso por jogador.`,
     antiradar: () => 'Reduz em 1 a defesa alienígena dos planetas que você ataca.',
