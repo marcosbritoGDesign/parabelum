@@ -2734,6 +2734,17 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     return best;
   }
 
+  /** Hedera: garante pelo menos n caçadores no grupo (se tiver); as demais raças não mudam */
+  function minDrones(s, p, ids, n) {
+    if (p.race !== 'hedera') return ids;
+    const av = E.availShips(s, p.id);
+    const isD = (id) => s.ships[id].type === 'drone';
+    const have = ids.filter(isD).length;
+    if (have >= n) return ids;
+    const extra = av.filter((x) => x.type === 'drone' && !ids.includes(x.id)).slice(0, n - have).map((x) => x.id);
+    return ids.concat(extra);
+  }
+
   /* 1ª jogada do OZZ: sempre 1 caçador em algum planeta que dê para vencer */
   function firstDrone(s, p) {
     const placedAny = Object.values(s.ships).some((x) => x.owner === p.id && x.status === 'placed');
@@ -2878,6 +2889,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
     });
     if (best && best.score > 0.3) {
       let ids = best.g.ids;
+      ids = minDrones(s, p, ids, 2); // Hedera nunca joga 1 caçador só
       // OZZ é fraco: ataca com 3 naves ou mais sempre que possível
       if (p.race === 'ozz' && ids.length < 3) {
         const extra = E.availShips(s, p.id).filter((x) => !ids.includes(x.id)).slice(0, 3 - ids.length);
@@ -2900,7 +2912,7 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
         const v = planetValue(s, p, pl) - g.cost * 0.3;
         if (!fb || v > fb.v) fb = { pl, g, v };
       });
-      if (fb) return { t: 'place', planet: fb.pl, ships: fb.g.ids, troops };
+      if (fb) return { t: 'place', planet: fb.pl, ships: minDrones(s, p, fb.g.ids, 2), troops };
     }
     // nada atraente: reforçar um planeta próprio com tudo que sobrou
     let all = E.availShips(s, p.id).map((x) => x.id);
@@ -3001,6 +3013,8 @@ h1, h2, h3 { font-family: var(--head); margin: 0; letter-spacing: 0.04em; }
   const PLANO = {
     humano: { fases: [['extracao', 1], ['fabrica', 2]], povoa: true, proibe: ['oficina'], estrito: true, depois: ['povoamento'] },
     ozz: { fases: [['fabrica', 2]], povoa: true },
+    // Hedera: 3 Fábricas no início (caçadores) e depois só estações de pontuação (Povoamento); nunca Oficina
+    hedera: { fases: [['fabrica', 3]], povoa: true, proibe: ['oficina'], estrito: true, depois: ['povoamento'] },
     borgs: { fases: [['fabrica', 1], ['oficina', 2]], povoa: true },
     aggroz: { fases: [['fabrica', 2], ['extracao', 1]], povoa: true, proibe: ['oficina'] },
     dalls: { fases: [['extracao', 2]], povoa: false },
